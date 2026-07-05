@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import phonenumbers
 
 from app.config import settings
-from app.scrapers.browser import new_page
+from app.scrapers.browser import goto_with_retries, human_scroll, new_page
 from app.utils.log import logger
 from app.utils.url import ensure_scheme
 
@@ -204,7 +204,7 @@ async def scrape_contacts(url: str) -> tuple[list[str], list[str]]:
     phone_region = _phone_region_for_url(url)
     log = logger.bind(url=url, scraper="contacts")
     try:
-        ctx, page = await new_page()
+        ctx, page = await new_page(block_resources=True)
     except Exception as e:
         log.error("contacts_browser_launch_failed", error=str(e))
         return [], []
@@ -212,18 +212,12 @@ async def scrape_contacts(url: str) -> tuple[list[str], list[str]]:
     emails: set[str] = set()
     phones: list[str] = []
     try:
-        try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=LOAD_TIMEOUT_MS)
-        except Exception as e:
-            log.warning("contacts_goto_failed", error=str(e))
+        if not await goto_with_retries(page, url, timeout_ms=LOAD_TIMEOUT_MS):
+            log.warning("contacts_goto_failed")
             return [], []
 
-        await asyncio.sleep(3.0)
-        try:
-            await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-            await asyncio.sleep(1.5)
-        except Exception:
-            pass
+        await asyncio.sleep(1.5)
+        await human_scroll(page, steps=3)
 
         emails |= await _collect_emails(page)
         phones = await _collect_phones(page, phone_region)
@@ -231,8 +225,9 @@ async def scrape_contacts(url: str) -> tuple[list[str], list[str]]:
         if not (emails or phones):
             for c in await _follow_candidates(page, url):
                 try:
-                    await page.goto(c, wait_until="domcontentloaded", timeout=LOAD_TIMEOUT_MS)
-                    await asyncio.sleep(2.0)
+                    if not await goto_with_retries(page, c, timeout_ms=LOAD_TIMEOUT_MS, retries=1):
+                        continue
+                    await asyncio.sleep(1.5)
                     emails |= await _collect_emails(page)
                     new_phones = await _collect_phones(page, phone_region)
                     for p in new_phones:

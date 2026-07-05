@@ -71,7 +71,7 @@ function Socials({ socials }) {
 }
 
 /* ---------- Toolbar ---------- */
-function Toolbar({ count, total, counts = {}, query, setQuery, filter, setFilter, onExport }) {
+function Toolbar({ count, total, counts = {}, query, setQuery, filter, setFilter, onExport, onPushSheets, sheetsReady }) {
   const filters = [
     { key: "all", label: "All", count: counts.all || 0 },
     { key: "completed", label: "Completed", count: counts.completed || 0 },
@@ -97,6 +97,12 @@ function Toolbar({ count, total, counts = {}, query, setQuery, filter, setFilter
       <button className="btn btn-ghost btn-sm" onClick={onExport}>
         <Icon name="download" size={15} /> Export CSV
       </button>
+      {onPushSheets && (
+        <button className="btn btn-ghost btn-sm" onClick={onPushSheets}
+          title={sheetsReady ? "Append this job's leads to your Google Sheet" : "Connect Google Sheets first"}>
+          <Icon name="external" size={15} /> Push to Sheets
+        </button>
+      )}
     </div>
   );
 }
@@ -183,7 +189,10 @@ function LeadsTable({ leads, selected, toggle, toggleAll, sort, setSort, onOpen,
                             />
                           )}
                         </div>
-                        <div className="co-cat">{l.cat} - {l.city}</div>
+                        <div className="co-cat">
+                          {l.rating != null && <span className="rating-chip" title={l.reviews != null ? `${l.reviews} reviews` : "Rating"}>★ {l.rating.toFixed(1)}</span>}
+                          {l.cat} - {l.city}
+                        </div>
                       </div>
                     </div>
                   </td>
@@ -242,6 +251,12 @@ function LeadDrawer({ lead, onClose, onCopy }) {
     { ic: "phone", label: "Phone", value: lead.phone || "Not found", mono: true, copyable: !!lead.phone },
     { ic: "pin", label: "Location", value: lead.city },
     { ic: "building", label: "Category", value: lead.cat },
+    {
+      ic: "sparkle", label: "Rating",
+      value: lead.rating != null
+        ? `${lead.rating.toFixed(1)} / 5${lead.reviews != null ? ` (${lead.reviews} reviews)` : ""}`
+        : "Not found",
+    },
     { ic: "globe", label: "Maps URL", value: lead.mapsUrl, link: lead.mapsUrl, mono: true },
   ];
   const lastRun = formatDateTime(lead.updatedAt);

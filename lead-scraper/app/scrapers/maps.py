@@ -1,22 +1,29 @@
 """Google Maps place scraper.
 
-Extracts name, address, phone, website from a single Maps place URL.
+Extracts name, address, phone, website, rating, review count and category
+from a single Maps place URL.
 
-SELECTORS LAST VERIFIED: 2026-06-18
+Hardening:
+  - maps.app.goo.gl short links resolved before opening the browser
+  - navigation retried with backoff (goto_with_retries)
+  - waits for the heading to render instead of a blind fixed sleep
+  - whole scrape retried once on a fresh stealth context if nothing matched
+
+SELECTORS LAST VERIFIED: 2026-07-04
 """
 from __future__ import annotations
 
 import asyncio
-import random
 import re
 from typing import Any
 
 from pydantic import BaseModel
 
-from app.scrapers.browser import new_page
+from app.scrapers.browser import goto_with_retries, human_pause, new_page
 from app.utils.log import logger
+from app.utils.url import resolve_short_link
 
-LAST_VERIFIED = "2026-06-18"
+LAST_VERIFIED = "2026-07-04"
 
 SEL_NAME = 'h1.DUwDvf, h1[class*="fontHeadlineLarge"], h1'
 SEL_WEBSITE = (
@@ -32,9 +39,15 @@ SEL_ADDRESS = (
     'button[data-item-id="address"] div.fontBodyMedium, '
     'button[aria-label*="address" i] div.fontBodyMedium'
 )
+SEL_RATING = 'div.F7nice span[aria-hidden="true"], span.ceNzKf'
+SEL_REVIEWS = 'div.F7nice span[aria-label*="review" i], button[aria-label*="review" i]'
+SEL_CATEGORY = 'button[jsaction*="category"], button.DkEaL'
 
 LOAD_TIMEOUT_MS = 35_000
-SETTLE_DELAY_SEC = 5.0
+HEADING_TIMEOUT_MS = 15_000
+
+RATING_RE = re.compile(r"(\d(?:[.,]\d))")
+REVIEWS_RE = re.compile(r"([\d,.\s]+)")
 
 
 class MapsScrapeError(RuntimeError):
@@ -51,6 +64,9 @@ class MapsResult(BaseModel):
     review_count: int | None = None
     category: str | None = None
     note: str | None = None  # explanation when fields are missing
+
+    def has_any(self) -> bool:
+        return any([self.business_name, self.address, self.phone, self.website])
 
 
 async def _text(page: Any, selector: str) -> str | None:
@@ -91,6 +107,39 @@ async def _phone_from_aria(page: Any) -> str | None:
     return None
 
 
+async def _rating(page: Any) -> float | None:
+    for source in (
+        await _text(page, SEL_RATING),
+        await _attr(page, 'span[role="img"][aria-label*="star" i]', "aria-label"),
+    ):
+        if not source:
+            continue
+        m = RATING_RE.search(source)
+        if m:
+            try:
+                value = float(m.group(1).replace(",", "."))
+            except ValueError:
+                continue
+            if 0 <= value <= 5:
+                return value
+    return None
+
+
+async def _review_count(page: Any) -> int | None:
+    for source in (
+        await _attr(page, SEL_REVIEWS, "aria-label"),
+        await _text(page, SEL_REVIEWS),
+    ):
+        if not source:
+            continue
+        m = REVIEWS_RE.search(source.replace("(", " ").replace(")", " "))
+        if m:
+            digits = re.sub(r"\D", "", m.group(1))
+            if digits:
+                return int(digits)
+    return None
+
+
 async def _dismiss_consent(page: Any) -> None:
     """Click through Google's EU/US consent dialog if it appears."""
     for sel in [
@@ -110,11 +159,15 @@ async def _dismiss_consent(page: Any) -> None:
             continue
 
 
-async def scrape_maps(url: str) -> MapsResult:
-    """Open a Maps place URL and return the structured fields.
+async def _resolve_url(url: str) -> str:
+    try:
+        return await resolve_short_link(url)
+    except Exception as e:
+        logger.warning("maps_short_link_failed", url=url, error=str(e)[:160])
+        return url
 
-    Never raises — on failure returns an empty MapsResult with `note` set.
-    """
+
+async def _scrape_once(url: str) -> MapsResult:
     log = logger.bind(url=url, scraper="maps")
     try:
         ctx, page = await new_page()
@@ -123,20 +176,27 @@ async def scrape_maps(url: str) -> MapsResult:
         return MapsResult(note=f"browser launch failed: {e}"[:240])
 
     try:
-        try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=LOAD_TIMEOUT_MS)
-        except Exception as e:
-            log.warning("maps_goto_failed", error=str(e))
-            return MapsResult(note=f"page did not load: {e}"[:240])
+        if not await goto_with_retries(page, url, timeout_ms=LOAD_TIMEOUT_MS):
+            return MapsResult(note="page did not load after retries")
 
         await _dismiss_consent(page)
-        await asyncio.sleep(SETTLE_DELAY_SEC)
 
-        # Try to wait for the main heading to actually render
+        # Wait for the place heading to actually render — much faster than a
+        # fixed sleep when Maps is quick, more reliable when it's slow.
+        heading_ok = True
         try:
-            await page.wait_for_selector(SEL_NAME, timeout=15_000)
+            await page.wait_for_selector(SEL_NAME, timeout=HEADING_TIMEOUT_MS)
         except Exception:
-            pass
+            heading_ok = False
+        await human_pause(0.8, 1.8)
+
+        if not heading_ok:
+            # Details panel sometimes needs a nudge on slow loads.
+            try:
+                await page.mouse.wheel(0, 400)
+            except Exception:
+                pass
+            await asyncio.sleep(2.0)
 
         name = await _text(page, SEL_NAME)
         address = await _text(page, SEL_ADDRESS)
@@ -147,8 +207,16 @@ async def scrape_maps(url: str) -> MapsResult:
         if website and "google.com/url" in website:
             website = None
 
-        result = MapsResult(business_name=name, address=address, phone=phone, website=website)
-        if not any([name, address, phone, website]):
+        result = MapsResult(
+            business_name=name,
+            address=address,
+            phone=phone,
+            website=website,
+            rating=await _rating(page),
+            review_count=await _review_count(page),
+            category=await _text(page, SEL_CATEGORY),
+        )
+        if not result.has_any():
             result.note = "no fields matched — selectors may be stale or page blocked"
         log.info("maps_done", got=result.model_dump(exclude_none=True))
         return result
@@ -159,7 +227,28 @@ async def scrape_maps(url: str) -> MapsResult:
             pass
 
 
+async def scrape_maps(url: str) -> MapsResult:
+    """Open a Maps place URL and return the structured fields.
+
+    Never raises — on failure returns an empty MapsResult with `note` set.
+    Retries once on a fresh context (new fingerprint) if nothing was extracted.
+    """
+    url = await _resolve_url(url)
+    result = await _scrape_once(url)
+    if not result.has_any():
+        logger.info("maps_retry_fresh_context", url=url)
+        await asyncio.sleep(2.5)
+        retry = await _scrape_once(url)
+        if retry.has_any():
+            return retry
+        retry.note = retry.note or result.note
+        return retry
+    return result
+
+
 async def scrape_maps_many(urls: list[str], delay_sec: float = 5.0) -> list[MapsResult]:
+    import random
+
     out: list[MapsResult] = []
     for i, url in enumerate(urls):
         out.append(await scrape_maps(url))

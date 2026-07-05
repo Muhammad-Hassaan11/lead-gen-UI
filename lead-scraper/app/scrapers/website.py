@@ -7,7 +7,7 @@ from urllib.parse import urljoin, urlsplit
 from pydantic import BaseModel
 
 from app.config import settings
-from app.scrapers.browser import new_page
+from app.scrapers.browser import goto_with_retries, new_page
 from app.utils.log import logger
 from app.utils.url import ensure_scheme
 
@@ -55,14 +55,15 @@ async def find_website(maps_url: str) -> str | None:
         return None
 
     try:
-        try:
-            await page.goto(maps_url, wait_until="domcontentloaded", timeout=LOAD_TIMEOUT_MS)
-        except Exception as e:
-            log.warning("website_goto_failed", error=str(e))
+        if not await goto_with_retries(page, maps_url, timeout_ms=LOAD_TIMEOUT_MS):
+            log.warning("website_goto_failed")
             return None
 
         await _dismiss_consent(page)
-        await asyncio.sleep(4.0)
+        try:
+            await page.wait_for_selector(SELECTORS[0], timeout=8_000)
+        except Exception:
+            await asyncio.sleep(2.5)
 
         for sel in SELECTORS:
             try:

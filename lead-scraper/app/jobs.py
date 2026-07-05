@@ -34,6 +34,9 @@ class Lead(BaseModel):
     website: str | None = None
     emails: list[str] = Field(default_factory=list)
     facebook: str | None = None
+    category: str | None = None
+    rating: float | None = None
+    review_count: int | None = None
     status: LeadStatus = "pending"
     error: str | None = None
     elapsed_ms: int | None = None
@@ -57,6 +60,11 @@ class Job(BaseModel):
     finished_at: float | None = None
     error: str | None = None
 
+    # Google Sheets sync (user-connected sheet)
+    sync_sheets: bool = False
+    sheet_pushed: int = 0
+    sheet_error: str | None = None
+
     def progress(self) -> float:
         return 0.0 if self.total == 0 else (self.done + self.failed) / self.total
 
@@ -68,10 +76,11 @@ class JobStore:
         self._jobs: "OrderedDict[str, Job]" = OrderedDict()
         self._max = max_jobs
 
-    def create(self, kind: JobKind, urls: list[str]) -> Job:
+    def create(self, kind: JobKind, urls: list[str], sync_sheets: bool = False) -> Job:
         job = Job(
             kind=kind,
             total=len(urls),
+            sync_sheets=sync_sheets,
             leads=[Lead(source_url=u) for u in urls],
         )
         self._jobs[job.id] = job

@@ -3,6 +3,8 @@
    ============================================================ */
 const { useState, useRef } = React;
 
+const SHEETS_GUIDE_URL = "https://console.cloud.google.com/iam-admin/serviceaccounts";
+
 function operatorInitials() {
   const value = window.__PROSPECTOR_CONFIG__?.operatorInitials || "OP";
   return value.toString().replace(/[^a-zA-Z0-9]/g, "").slice(0, 4).toUpperCase() || "OP";
@@ -10,13 +12,16 @@ function operatorInitials() {
 
 function formatDateTime(value) {
   if (!value) return "Not run yet";
-  const date = new Date(value);
+  // Backend timestamps are epoch seconds; Date wants milliseconds.
+  const ms = typeof value === "number" ? value * 1000 : value;
+  const date = new Date(ms);
   if (Number.isNaN(date.getTime())) return "Not run yet";
   return date.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 }
 
-function Sidebar({ view, setView }) {
+function Sidebar({ view, setView, sheetsStatus, onOpenSheets }) {
   const initialsText = operatorInitials();
+  const sheetsOn = !!sheetsStatus?.configured;
   const nav = [
     { key: "search", icon: "target", label: "Find Leads" },
     { key: "history", icon: "history", label: "Job History" },
@@ -44,12 +49,14 @@ function Sidebar({ view, setView }) {
       ))}
 
       <div className="nav-label">Destinations</div>
-      <button className="nav-item">
+      <button className="nav-item" onClick={onOpenSheets} title={sheetsOn ? "Connected - click to manage" : "Not connected - click to set up"}>
         <Icon name="external" size={18} />
         <span>Google Sheets</span>
-        <span className="nav-count" style={{ background: "var(--success-soft)", color: "var(--success)" }}>on</span>
+        <span className="nav-count" style={sheetsOn
+          ? { background: "var(--success-soft)", color: "var(--success)" }
+          : {}}>{sheetsOn ? "on" : "off"}</span>
       </button>
-      <button className="nav-item">
+      <button className="nav-item" onClick={onOpenSheets}>
         <Icon name="settings" size={18} />
         <span>Settings</span>
       </button>
@@ -90,7 +97,7 @@ function Header({ view, theme, toggleTheme }) {
 }
 
 /* ---------- Search Panel ---------- */
-function SearchPanel({ onRun, running }) {
+function SearchPanel({ onRun, running, sheetsStatus, onOpenSheets }) {
   const [mode, setMode] = useState("maps");      // "maps" | "website"
   const [tab, setTab] = useState("single");
   const [single, setSingle] = useState("");
@@ -98,6 +105,7 @@ function SearchPanel({ onRun, running }) {
   const [file, setFile] = useState(null);
   const [opts, setOpts] = useState({ ceo: true, social: true, sheet: true });
   const fileRef = useRef(null);
+  const sheetsReady = !!sheetsStatus?.configured;
 
   const tabs = [
     { key: "single", icon: "globe", label: "Single URL" },
@@ -249,13 +257,18 @@ function SearchPanel({ onRun, running }) {
           {[
             { k: "ceo", label: "Find decision-maker", ic: "user" },
             { k: "social", label: "Capture social profiles", ic: "users" },
-            { k: "sheet", label: "Sync to Google Sheets", ic: "external" },
           ].map(o => (
             <button key={o.k} className="opt" onClick={() => toggleOpt(o.k)}>
               <span className={"switch" + (opts[o.k] ? " on" : "")}><i></i></span>
               {o.label}
             </button>
           ))}
+          <button className="opt" onClick={() => sheetsReady ? toggleOpt("sheet") : onOpenSheets?.()}
+            title={sheetsReady ? "Append every finished lead to your sheet" : "Connect your Google Sheet first"}>
+            <span className={"switch" + (sheetsReady && opts.sheet ? " on" : "")}><i></i></span>
+            Sync to Google Sheets
+            {!sheetsReady && <span className="opt-hint">connect first</span>}
+          </button>
         </div>
       </div>
 
@@ -357,7 +370,179 @@ function statusPillClass(status) {
   return "pill-muted";
 }
 
+/* ---------- Google Sheets connect modal ---------- */
+function SheetsModal({ status, onClose, onChanged, toast }) {
+  const [sheetRef, setSheetRef] = useState(status?.sheet_url || "");
+  const [worksheet, setWorksheet] = useState(status?.worksheet || "Leads");
+  const [busy, setBusy] = useState(false);
+  const [test, setTest] = useState(null); // { ok, msg }
+  const keyFileRef = useRef(null);
+  const email = status?.service_account_email;
+
+  async function uploadKey(e) {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    setBusy(true);
+    try {
+      const text = await f.text();
+      const res = await requestJSON("/api/sheets/credentials", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ credentials_json: text }),
+      });
+      toast(`Key accepted - ${res.service_account_email}`);
+      setTest(null);
+      await onChanged();
+    } catch (err) {
+      toast(err.message || "Could not read the key file");
+    } finally {
+      setBusy(false);
+      if (keyFileRef.current) keyFileRef.current.value = "";
+    }
+  }
+
+  async function saveAndTest() {
+    setBusy(true);
+    setTest(null);
+    try {
+      if (sheetRef.trim()) {
+        await requestJSON("/api/sheets/connect", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sheet: sheetRef.trim(), worksheet: worksheet.trim() || "Leads" }),
+        });
+      }
+      const res = await requestJSON("/api/sheets/test", { method: "POST" });
+      setTest({ ok: true, msg: `Connected to "${res.spreadsheet_title}" - worksheet "${res.worksheet}"` });
+      toast("Google Sheets connected");
+      await onChanged();
+    } catch (err) {
+      setTest({ ok: false, msg: err.message || "Connection failed" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function disconnect() {
+    setBusy(true);
+    try {
+      await requestJSON("/api/sheets/disconnect", { method: "POST" });
+      setTest(null);
+      setSheetRef("");
+      toast("Google Sheets disconnected");
+      await onChanged();
+    } catch (err) {
+      toast(err.message || "Disconnect failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function copyEmail() {
+    if (!email) return;
+    navigator.clipboard?.writeText(email).catch(() => {});
+    toast("Service account email copied");
+  }
+
+  return (
+    <>
+      <div className="drawer-scrim" onClick={onClose}></div>
+      <div className="modal">
+        <div className="modal-head">
+          <div className="d-field-ic" style={{ background: "var(--accent-soft)", color: "var(--accent)" }}>
+            <Icon name="external" size={17} />
+          </div>
+          <div style={{ flex: 1 }}>
+            <h3>Google Sheets</h3>
+            <p>Send every scraped lead straight into your own spreadsheet.</p>
+          </div>
+          <button className="icon-btn" onClick={onClose}><Icon name="x" size={18} /></button>
+        </div>
+
+        <div className="modal-body">
+          <div className="sm-step">
+            <div className="sm-step-num">1</div>
+            <div className="sm-step-body">
+              <b>Add a service-account key</b>
+              <p>
+                In <a href={SHEETS_GUIDE_URL} target="_blank" rel="noreferrer">Google Cloud Console</a> create
+                a service account, enable the <i>Google Sheets API</i>, then download a JSON key
+                (Keys &rarr; Add key &rarr; JSON) and upload it here. It never leaves this machine.
+              </p>
+              {email ? (
+                <div className="file-pill" style={{ marginTop: 8 }}>
+                  <Icon name="check" size={15} style={{ color: "var(--success)" }} />
+                  <span className="mono" style={{ fontSize: 12 }}>{email}</span>
+                  <button className="x" title="Replace key" onClick={() => keyFileRef.current?.click()}><Icon name="refresh" size={14} /></button>
+                </div>
+              ) : (
+                <button className="btn btn-ghost btn-sm" style={{ marginTop: 8 }} disabled={busy}
+                  onClick={() => keyFileRef.current?.click()}>
+                  <Icon name="upload" size={14} /> Upload key JSON
+                </button>
+              )}
+              <input ref={keyFileRef} type="file" accept=".json,application/json" hidden onChange={uploadKey} />
+            </div>
+          </div>
+
+          <div className="sm-step">
+            <div className="sm-step-num">2</div>
+            <div className="sm-step-body">
+              <b>Share your sheet with the service account</b>
+              <p>Open your Google Sheet, hit <i>Share</i>, and add this email as an <b>Editor</b>:</p>
+              <div className="copy-row">
+                <span className="mono">{email || "upload a key first"}</span>
+                <button className="icon-btn" style={{ width: 28, height: 28 }} disabled={!email} onClick={copyEmail}>
+                  <Icon name="copy" size={14} />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="sm-step">
+            <div className="sm-step-num">3</div>
+            <div className="sm-step-body">
+              <b>Paste your sheet link</b>
+              <div className="input-wrap" style={{ marginTop: 8 }}>
+                <input className="text-input" placeholder="https://docs.google.com/spreadsheets/d/..."
+                  value={sheetRef} onChange={e => setSheetRef(e.target.value)} />
+              </div>
+              <div className="input-wrap" style={{ marginTop: 8, maxWidth: 220 }}>
+                <input className="text-input" placeholder="Worksheet name (Leads)"
+                  value={worksheet} onChange={e => setWorksheet(e.target.value)} />
+              </div>
+            </div>
+          </div>
+
+          {test && (
+            <div className={"sm-result " + (test.ok ? "ok" : "bad")}>
+              <Icon name={test.ok ? "check" : "x"} size={15} sw={2.6} />
+              <span>{test.msg}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="modal-foot">
+          {status?.configured && (
+            <button className="btn btn-soft" disabled={busy} onClick={disconnect}>Disconnect</button>
+          )}
+          {status?.sheet_url && (
+            <a className="btn btn-ghost" href={status.sheet_url} target="_blank" rel="noreferrer">
+              <Icon name="external" size={14} /> Open sheet
+            </a>
+          )}
+          <div style={{ flex: 1 }}></div>
+          <button className="btn btn-primary" disabled={busy || (!email) || (!sheetRef.trim() && !status?.sheet_id)}
+            onClick={saveAndTest}>
+            {busy ? "Working..." : <><Icon name="bolt" size={14} fill /> Save &amp; test connection</>}
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
+
 Object.assign(window, {
-  Sidebar, Header, SearchPanel, ProgressStrip, HistoryView,
+  Sidebar, Header, SearchPanel, ProgressStrip, HistoryView, SheetsModal,
   operatorInitials, formatDateTime, statusPillClass,
 });

@@ -20,6 +20,8 @@ function App() {
   const [selected, setSelected] = useS(new Set());
   const [openLead, setOpenLead] = useS(null);
   const [toasts, setToasts] = useS([]);
+  const [sheetsStatus, setSheetsStatus] = useS(null);
+  const [sheetsOpen, setSheetsOpen] = useS(false);
   const timers = useR([]);
   const pollTimer = useR(null);
 
@@ -30,7 +32,9 @@ function App() {
 
   useEffect(() => {
     loadRecentJobs();
-    const activeJobId = Number(localStorage.getItem(ACTIVE_JOB_KEY));
+    loadSheetsStatus();
+    // Job ids are hex strings — never coerce to Number.
+    const activeJobId = localStorage.getItem(ACTIVE_JOB_KEY);
     if (activeJobId) pollJob(activeJobId, { quiet: true });
 
     return () => {
@@ -38,6 +42,14 @@ function App() {
       timers.current.forEach(clearTimeout);
     };
   }, []);
+
+  async function loadSheetsStatus() {
+    try {
+      setSheetsStatus(await requestJSON("/api/sheets/status"));
+    } catch (_err) {
+      setSheetsStatus(null);
+    }
+  }
 
   function toast(msg) {
     const id = Math.random();
@@ -75,11 +87,12 @@ function App() {
     try {
       let response;
       const isWebsiteMode = payload.mode === "website";
+      const syncSheets = !!(payload.opts?.sheet && sheetsStatus?.configured);
       if (payload.tab === "single") {
         const endpoint = isWebsiteMode ? "/api/scrape/website-single" : "/api/scrape/single";
         const body = isWebsiteMode
-          ? { website_url: payload.url || payload.mapsUrl }
-          : { maps_url: payload.mapsUrl };
+          ? { website_url: payload.url || payload.mapsUrl, sync_to_sheets: syncSheets }
+          : { maps_url: payload.mapsUrl, sync_to_sheets: syncSheets };
         response = await requestJSON(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -88,8 +101,8 @@ function App() {
       } else if (payload.tab === "bulk") {
         const endpoint = isWebsiteMode ? "/api/scrape/website-bulk" : "/api/scrape/bulk";
         const body = isWebsiteMode
-          ? { website_urls: payload.urls || payload.mapsUrls }
-          : { maps_urls: payload.mapsUrls };
+          ? { website_urls: payload.urls || payload.mapsUrls, sync_to_sheets: syncSheets }
+          : { maps_urls: payload.mapsUrls, sync_to_sheets: syncSheets };
         response = await requestJSON(endpoint, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -99,6 +112,7 @@ function App() {
         const endpoint = isWebsiteMode ? "/api/scrape/website-csv" : "/api/scrape/csv";
         const body = new FormData();
         body.append("file", payload.file);
+        body.append("sync_to_sheets", syncSheets ? "true" : "false");
         response = await requestJSON(endpoint, { method: "POST", body });
       }
 
@@ -128,10 +142,12 @@ function App() {
         localStorage.removeItem(ACTIVE_JOB_KEY);
         await loadRecentJobs();
         if (!opts.quiet) {
-          const message = nextJob.failed
+          let message = nextJob.failed
             ? `${nextJob.done}/${nextJob.total} leads completed, ${nextJob.failed} failed`
             : `${nextJob.done}/${nextJob.total} leads completed`;
+          if (nextJob.sheet_pushed) message += ` - ${nextJob.sheet_pushed} synced to Sheets`;
           toast(message);
+          if (nextJob.sheet_error) toast(`Sheets sync: ${nextJob.sheet_error}`);
         }
       }
     } catch (err) {
@@ -259,19 +275,35 @@ function App() {
   const selectedLeads = leads.filter(l => selected.has(l.id));
   const showProgress = job && (job.status === "running" || job.status === "pending");
 
+  async function pushJobToSheets() {
+    if (!job?.id) return;
+    if (!sheetsStatus?.configured) { setSheetsOpen(true); return; }
+    try {
+      const res = await requestJSON(`/api/jobs/${job.id}/push-to-sheets`, { method: "POST" });
+      toast(res.pushed
+        ? `${res.pushed} lead${res.pushed === 1 ? "" : "s"} pushed to Google Sheets`
+        : "Already synced - no new rows");
+    } catch (err) {
+      toast(err.message || "Sheets push failed");
+    }
+  }
+
   return (
     <div className="app">
-      <Sidebar view={view} setView={setView} leadCount={leads.length} theme={theme} />
+      <Sidebar view={view} setView={setView} leadCount={leads.length} theme={theme}
+        sheetsStatus={sheetsStatus} onOpenSheets={() => setSheetsOpen(true)} />
       <div className="main">
         <Header view={view} theme={theme} toggleTheme={() => setTheme(t => t === "dark" ? "light" : "dark")} />
         <div className="workspace">
           {view === "search" && (
             <>
-              <SearchPanel onRun={runSearch} running={running} />
+              <SearchPanel onRun={runSearch} running={running} sheetsStatus={sheetsStatus}
+                onOpenSheets={() => setSheetsOpen(true)} />
               {showProgress && <ProgressStrip job={job} />}
               <div className="results">
                 <Toolbar count={visible.length} total={leads.length} counts={counts} query={query} setQuery={setQuery}
-                  filter={filter} setFilter={setFilter} onExport={() => exportCSV()} />
+                  filter={filter} setFilter={setFilter} onExport={() => exportCSV()}
+                  onPushSheets={job?.id ? pushJobToSheets : null} sheetsReady={!!sheetsStatus?.configured} />
                 <LeadsTable leads={visible} selected={selected} toggle={toggle} toggleAll={toggleAll}
                   sort={sort} setSort={setSort} onOpen={setOpenLead} onCopy={copy} freshIds={freshIds} />
               </div>
@@ -311,6 +343,15 @@ function App() {
       )}
 
       {openLead && <LeadDrawer lead={openLead} onClose={() => setOpenLead(null)} onCopy={copy} />}
+
+      {sheetsOpen && (
+        <SheetsModal
+          status={sheetsStatus}
+          onClose={() => setSheetsOpen(false)}
+          onChanged={loadSheetsStatus}
+          toast={toast}
+        />
+      )}
 
       <div className="toast-wrap">
         {toasts.map(t => (
@@ -381,8 +422,10 @@ function toUiLead(lead) {
     raw: lead,
     mapsUrl: sourceUrl,
     name: lead.business_name || (status === "failed" ? "Failed lead" : "Pending lead"),
-    cat: lead.business_name ? "Google Maps lead" : "Maps URL",
+    cat: lead.category || (lead.business_name ? "Google Maps lead" : "Maps URL"),
     city: lead.address || "Location pending",
+    rating: typeof lead.rating === "number" ? lead.rating : null,
+    reviews: typeof lead.review_count === "number" ? lead.review_count : null,
     domain: hostname || website || "",
     website,
     email: firstEmail,
@@ -454,5 +497,9 @@ function summarizeJob(job) {
 function statusRank(status) {
   return { failed: 0, pending: 1, running: 2, partial: 3, scraped: 4, done: 5, pushed: 6 }[status] ?? 7;
 }
+
+// SheetsModal (shell.jsx) calls requestJSON at runtime — cross-file access
+// works via window only in this no-build Babel setup.
+Object.assign(window, { requestJSON, toUiLead });
 
 ReactDOM.createRoot(document.getElementById("root")).render(<App />);

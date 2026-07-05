@@ -24,10 +24,9 @@ cd lead-scraper
 python -m venv .venv
 
 # Windows
-.venv\Scripts\activate
+source .venv/Scripts/activate
 
-# macOS / Linux
-source .venv/bin/activate
+
 
 pip install -r requirements.txt
 playwright install chromium

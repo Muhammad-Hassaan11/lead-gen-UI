@@ -1,0 +1,29 @@
+INFO:     127.0.0.1:61147 - "GET /healthz HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61148 - "GET /api/sheets/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61148 - "POST /api/sheets/credentials HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:61148 - "POST /api/sheets/connect HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:61148 - "POST /api/sheets/test HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:61148 - "POST /api/sheets/connect HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61148 - "POST /api/sheets/disconnect HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55943 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55943 - "GET /styles.css HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54229 - "GET /config.js HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55943 - "GET /data.jsx HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54229 - "GET /shell.jsx HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53647 - "GET /table.jsx HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54024 - "GET /app.jsx HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53647 - "GET /api/jobs?limit=20 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54024 - "GET /api/sheets/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63711 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63711 - "GET /styles.css HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53071 - "GET /config.js HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63711 - "GET /data.jsx HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53071 - "GET /shell.jsx HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57169 - "GET /table.jsx HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53672 - "GET /app.jsx HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53672 - "GET /api/jobs?limit=20 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57169 - "GET /api/sheets/status HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57169 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57169 - "GET /config.js HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57169 - "GET /api/jobs?limit=20 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53672 - "GET /api/sheets/status HTTP/1.1" 200 OK

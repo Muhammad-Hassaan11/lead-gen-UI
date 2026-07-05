@@ -5,7 +5,7 @@ import asyncio
 import re
 from urllib.parse import urlsplit
 
-from app.scrapers.browser import new_page
+from app.scrapers.browser import goto_with_retries, human_scroll, new_page
 from app.utils.log import logger
 from app.utils.url import ensure_scheme
 
@@ -37,24 +37,18 @@ async def find_facebook(url: str) -> str | None:
     url = ensure_scheme(url)
     log = logger.bind(url=url, scraper="facebook")
     try:
-        ctx, page = await new_page()
+        ctx, page = await new_page(block_resources=True)
     except Exception as e:
         log.error("fb_browser_launch_failed", error=str(e))
         return None
 
     try:
-        try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=LOAD_TIMEOUT_MS)
-        except Exception as e:
-            log.warning("fb_goto_failed", error=str(e))
+        if not await goto_with_retries(page, url, timeout_ms=LOAD_TIMEOUT_MS):
+            log.warning("fb_goto_failed")
             return None
 
-        await asyncio.sleep(3.0)
-        try:
-            await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-            await asyncio.sleep(1.5)
-        except Exception:
-            pass
+        await asyncio.sleep(1.5)
+        await human_scroll(page, steps=3)
 
         try:
             hrefs = await page.eval_on_selector_all(

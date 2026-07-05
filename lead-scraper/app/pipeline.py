@@ -21,7 +21,7 @@ from app.scrapers import find_facebook, find_website, scrape_maps
 from app.scrapers.browser import new_page
 from app.scrapers.email import scrape_contacts
 from app.scrapers.website import crawl_website
-from app.sinks import sheets
+from app.sinks import sheets, user_sheets
 from app.utils.log import logger
 from app.utils.url import ensure_scheme
 
@@ -66,6 +66,21 @@ def _bump_done(job: MemoryJob) -> None:
         job.finished_at = time.time()
 
 
+async def _sheet_push(job: MemoryJob, lead: MemoryLead) -> None:
+    """Best-effort push of a finished lead to the operator's Google Sheet."""
+    if not job.sync_sheets or lead.status not in ("done", "partial"):
+        return
+    if not user_sheets.is_configured():
+        job.sheet_error = "Google Sheets is not connected"
+        return
+    try:
+        pushed = await asyncio.to_thread(user_sheets.push_leads, [lead])
+        job.sheet_pushed += pushed
+    except Exception as exc:
+        job.sheet_error = str(exc)[:300]
+        logger.warning("sheet_push_failed", job_id=job.id, error=str(exc)[:200])
+
+
 async def _maps_delay(i: int, total: int) -> None:
     if i >= total - 1:
         return
@@ -85,6 +100,9 @@ async def run_maps_job(job: MemoryJob) -> None:
             lead.address = result.address
             lead.phone = result.phone
             lead.website = result.website
+            lead.category = result.category
+            lead.rating = result.rating
+            lead.review_count = result.review_count
             has_any = any([result.business_name, result.address, result.phone, result.website])
             lead.status = "done" if has_any else "partial"
             if not has_any and getattr(result, "note", None):
@@ -96,6 +114,7 @@ async def run_maps_job(job: MemoryJob) -> None:
         finally:
             lead.elapsed_ms = int((time.time() - started) * 1000)
             _bump_done(job)
+        await _sheet_push(job, lead)
         await _maps_delay(i, len(job.leads))
 
 
@@ -116,6 +135,7 @@ async def run_website_job(job: MemoryJob) -> None:
         finally:
             lead.elapsed_ms = int((time.time() - started) * 1000)
             _bump_done(job)
+        await _sheet_push(job, lead)
         await _maps_delay(i, len(job.leads))
 
 
@@ -134,6 +154,7 @@ async def _site_concurrent(job: MemoryJob, work) -> None:
         finally:
             lead.elapsed_ms = int((time.time() - started) * 1000)
             _bump_done(job)
+        await _sheet_push(job, lead)
 
     job.status = "running"
     await asyncio.gather(*[_runner(l) for l in job.leads], return_exceptions=False)
@@ -266,6 +287,9 @@ async def run_all_job(job: MemoryJob) -> None:
             lead.address = maps.address
             lead.phone = maps.phone
             lead.website = maps.website
+            lead.category = maps.category
+            lead.rating = maps.rating
+            lead.review_count = maps.review_count
 
             if lead.website:
                 contacts_task = asyncio.create_task(scrape_contacts(lead.website))
@@ -300,6 +324,7 @@ async def run_all_job(job: MemoryJob) -> None:
         finally:
             lead.elapsed_ms = int((time.time() - started) * 1000)
             _bump_done(job)
+        await _sheet_push(job, lead)
         await _maps_delay(i, len(job.leads))
 
 
