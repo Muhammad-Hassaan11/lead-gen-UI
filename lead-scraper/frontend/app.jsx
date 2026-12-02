@@ -365,8 +365,12 @@ function App() {
   );
 }
 
+const API_BASE = (window.__PROSPECTOR_CONFIG__ && typeof window.__PROSPECTOR_CONFIG__.apiBase === "string")
+  ? window.__PROSPECTOR_CONFIG__.apiBase
+  : (localStorage.getItem("prospector.apiBase") || "http://localhost:8000");
+
 async function requestJSON(path, options = {}) {
-  const response = await fetch(path, options);
+  const response = await fetch(API_BASE + path, options);
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw new Error(apiErrorMessage(data, response.status));
