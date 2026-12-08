@@ -32,9 +32,13 @@ class Settings(BaseSettings):
     # Job retention
     max_jobs_in_memory: int = 200
 
+    # Groq AI verifier (preferred when set — https://console.groq.com/keys)
+    groq_api_key: str | None = None
+    groq_model: str = "openai/gpt-oss-120b"
+
     # Gemini AI verifier (free tier — https://aistudio.google.com)
     gemini_api_key: str | None = None
-    gemini_model: str = "gemini-2.0-flash"
+    gemini_model: str = "gemini-flash-latest"
     gemini_timeout_sec: float = 20.0
 
     # Legacy SQLite + Google Sheets pipeline used by CLI/tests
@@ -42,6 +46,11 @@ class Settings(BaseSettings):
     google_sheet_id: str | None = None
     google_worksheet_name: str = "Leads"
     google_creds_path: Path = Path("google-service-account.json")
+
+
+    @property
+    def ai_enabled(self) -> bool:
+        return bool(self.groq_api_key or self.gemini_api_key)
 
 
 @lru_cache

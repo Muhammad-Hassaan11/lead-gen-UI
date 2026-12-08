@@ -10,13 +10,21 @@ import uuid
 from collections import OrderedDict
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 
 from app.config import settings
+from app.utils.url import domain_of
 
 JobKind = Literal["maps", "website", "email", "facebook", "all", "website_leads"]
 JobStatus = Literal["pending", "running", "done", "failed"]
 LeadStatus = Literal["pending", "running", "done", "failed", "partial"]
+
+
+# A "website" on one of these is not a real website.
+SOCIAL_SITES = (
+    "facebook.com", "fb.com", "instagram.com", "tiktok.com", "twitter.com", "x.com",
+    "youtube.com", "linkedin.com", "linktr.ee", "wa.me", "business.site",
+)
 
 
 class EmailVerdict(BaseModel):
@@ -46,6 +54,19 @@ class Lead(BaseModel):
     name_matches: bool | None = None
     ai_note: str | None = None
     ai_checked: bool = False
+    ai_quality: Literal["good", "review"] | None = None
+    ai_issues: list[str] = Field(default_factory=list)
+
+    @computed_field
+    @property
+    def website_status(self) -> Literal["has", "none", "social_only", "unknown"]:
+        """"none" needs proof the listing loaded; a failed scrape is "unknown"."""
+        if self.website:
+            host = domain_of(self.website) or ""
+            social = any(host == d or host.endswith("." + d) for d in SOCIAL_SITES)
+            return "social_only" if social else "has"
+        loaded = self.business_name and (self.phone or self.address or self.emails)
+        return "none" if loaded and self.status in ("done", "partial") else "unknown"
 
 
 class Job(BaseModel):

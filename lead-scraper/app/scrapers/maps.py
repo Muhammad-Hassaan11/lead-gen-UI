@@ -14,6 +14,7 @@ SELECTORS LAST VERIFIED: 2026-07-04
 from __future__ import annotations
 
 import asyncio
+import random
 import re
 from typing import Any
 
@@ -45,6 +46,7 @@ SEL_CATEGORY = 'button[jsaction*="category"], button.DkEaL'
 
 LOAD_TIMEOUT_MS = 35_000
 HEADING_TIMEOUT_MS = 15_000
+RETRY_WAIT_SEC = (7.0, 10.0)
 
 RATING_RE = re.compile(r"(\d(?:[.,]\d))")
 REVIEWS_RE = re.compile(r"([\d,.\s]+)")
@@ -63,6 +65,7 @@ class MapsResult(BaseModel):
     rating: float | None = None
     review_count: int | None = None
     category: str | None = None
+    loaded: bool = True  # False when Maps refused or never answered
     note: str | None = None  # explanation when fields are missing
 
     def has_any(self) -> bool:
@@ -176,8 +179,8 @@ async def _scrape_once(url: str) -> MapsResult:
         return MapsResult(note=f"browser launch failed: {e}"[:240])
 
     try:
-        if not await goto_with_retries(page, url, timeout_ms=LOAD_TIMEOUT_MS):
-            return MapsResult(note="page did not load after retries")
+        if not await goto_with_retries(page, url, timeout_ms=LOAD_TIMEOUT_MS, retries=1):
+            return MapsResult(loaded=False, note="page did not load after retries")
 
         await _dismiss_consent(page)
 
@@ -237,7 +240,7 @@ async def scrape_maps(url: str) -> MapsResult:
     result = await _scrape_once(url)
     if not result.has_any():
         logger.info("maps_retry_fresh_context", url=url)
-        await asyncio.sleep(2.5)
+        await asyncio.sleep(random.uniform(*RETRY_WAIT_SEC))
         retry = await _scrape_once(url)
         if retry.has_any():
             return retry

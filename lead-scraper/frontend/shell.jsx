@@ -97,7 +97,7 @@ function Header({ view, theme, toggleTheme }) {
 }
 
 /* ---------- Search Panel ---------- */
-function SearchPanel({ onRun, running, sheetsStatus, onOpenSheets }) {
+function SearchPanel({ aiOn, onRun, running, sheetsStatus, onOpenSheets }) {
   const [mode, setMode] = useState("maps");      // "maps" | "website" | "email"
   const [tab, setTab] = useState("single");
   const [single, setSingle] = useState("");
@@ -281,6 +281,12 @@ function SearchPanel({ onRun, running, sheetsStatus, onOpenSheets }) {
             Sync to Google Sheets
             {!sheetsReady && <span className="opt-hint">connect first</span>}
           </button>
+          {aiOn !== null && (
+            <span className="opt" style={{ cursor: "default" }} title={aiOn ? "AI checks every lead" : "Add GROQ_API_KEY to lead-scraper/.env and restart"}>
+              <Icon name="sparkle" size={14} /> AI validation {aiOn ? "on" : "off"}
+              {!aiOn && <span className="opt-hint">needs Groq key</span>}
+            </span>
+          )}
         </div>
       </div>
 

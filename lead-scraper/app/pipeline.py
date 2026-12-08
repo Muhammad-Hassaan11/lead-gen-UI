@@ -17,7 +17,7 @@ from app.jobs import EmailVerdict
 from app.jobs import Job as MemoryJob
 from app.jobs import Lead as MemoryLead
 from app.models import Lead as DbLead
-from app.scrapers import find_facebook, find_website, scrape_maps
+from app.scrapers import MapsResult, find_facebook, find_website, scrape_maps
 from app.scrapers.browser import new_page
 from app.scrapers.email import scrape_contacts
 from app.scrapers.facebook import scrape_facebook_page
@@ -29,7 +29,7 @@ from app.utils.url import ensure_scheme, is_facebook_url, is_maps_url
 
 async def _ai_check(lead: MemoryLead) -> None:
     """Best-effort Gemini verification. Never raises — just annotates the lead."""
-    if not settings.gemini_api_key:
+    if not settings.ai_enabled:
         return
     if not lead.emails and not lead.business_name:
         return
@@ -38,6 +38,10 @@ async def _ai_check(lead: MemoryLead) -> None:
             business_name=lead.business_name,
             website=lead.website,
             emails=list(lead.emails),
+            phone=lead.phone,
+            address=lead.address,
+            facebook=lead.facebook,
+            category=lead.category,
         )
     except Exception as exc:
         lead.ai_note = f"verifier crashed: {str(exc)[:120]}"
@@ -56,6 +60,8 @@ async def _ai_check(lead: MemoryLead) -> None:
     ]
     lead.name_matches = result.get("name_matches")
     lead.ai_note = (result.get("name_reason") or "").strip() or None
+    lead.ai_quality = result.get("quality")
+    lead.ai_issues = result.get("issues") or []
     lead.ai_checked = True
 
 
@@ -90,13 +96,51 @@ async def _maps_delay(i: int, total: int) -> None:
     await asyncio.sleep(base + random.uniform(0, span))
 
 
+MAPS_COOLDOWN_AFTER = 3   # consecutive unloaded pages before slowing down
+MAPS_STOP_AFTER = 6       # ...and before giving up on the rest of the job
+MAPS_COOLDOWN_SEC = 60.0
+
+
+class MapsUnavailable(RuntimeError):
+    """Maps would not load; the lead should be retried later."""
+
+
+class _MapsGate:
+    """Per-job guard: back off, then stop, when Maps keeps refusing us."""
+
+    def __init__(self) -> None:
+        self.misses = 0
+
+    @property
+    def stopped(self) -> bool:
+        return self.misses >= MAPS_STOP_AFTER
+
+    async def lookup(self, url: str) -> MapsResult:
+        if self.stopped:
+            raise MapsUnavailable("skipped: Google Maps is refusing connections, retry later")
+        if self.misses >= MAPS_COOLDOWN_AFTER:
+            logger.warning("maps_cooldown", misses=self.misses, seconds=MAPS_COOLDOWN_SEC)
+            await asyncio.sleep(MAPS_COOLDOWN_SEC)
+        result = await scrape_maps(url)
+        if not result.loaded:
+            self.misses += 1
+            raise MapsUnavailable("Google Maps did not load, retry later")
+        self.misses = 0
+        return result
+
+    async def delay(self, i: int, total: int) -> None:
+        if not self.stopped:
+            await _maps_delay(i, total)
+
+
 async def run_maps_job(job: MemoryJob) -> None:
     job.status = "running"
+    gate = _MapsGate()
     for i, lead in enumerate(job.leads):
         started = time.time()
         lead.status = "running"
         try:
-            result = await scrape_maps(lead.source_url)
+            result = await gate.lookup(lead.source_url)
             lead.business_name = result.business_name
             lead.address = result.address
             lead.phone = result.phone
@@ -116,7 +160,7 @@ async def run_maps_job(job: MemoryJob) -> None:
             lead.elapsed_ms = int((time.time() - started) * 1000)
             _bump_done(job)
         await _sheet_push(job, lead)
-        await _maps_delay(i, len(job.leads))
+        await gate.delay(i, len(job.leads))
 
 
 async def run_website_job(job: MemoryJob) -> None:
@@ -172,6 +216,7 @@ async def run_email_job(job: MemoryJob) -> None:
     """
     maps_lock = asyncio.Lock()
     maps_started = False
+    gate = _MapsGate()
     notes: dict[str, str | None] = {}
 
     async def resolve_maps(lead: MemoryLead) -> None:
@@ -181,9 +226,9 @@ async def run_email_job(job: MemoryJob) -> None:
             return
         async with maps_lock:
             if maps_started:
-                await _maps_delay(0, 2)
+                await gate.delay(0, 2)
             maps_started = True
-            result = await scrape_maps(url)
+            result = await gate.lookup(url)
         lead.business_name = result.business_name
         lead.address = result.address
         lead.phone = result.phone
@@ -337,11 +382,12 @@ async def run_website_leads_job(job: MemoryJob) -> None:
 
 async def run_all_job(job: MemoryJob) -> None:
     job.status = "running"
+    gate = _MapsGate()
     for i, lead in enumerate(job.leads):
         started = time.time()
         lead.status = "running"
         try:
-            maps = await scrape_maps(lead.source_url)
+            maps = await gate.lookup(lead.source_url)
             lead.business_name = maps.business_name
             lead.address = maps.address
             lead.phone = maps.phone
@@ -384,7 +430,7 @@ async def run_all_job(job: MemoryJob) -> None:
             lead.elapsed_ms = int((time.time() - started) * 1000)
             _bump_done(job)
         await _sheet_push(job, lead)
-        await _maps_delay(i, len(job.leads))
+        await gate.delay(i, len(job.leads))
 
 
 RUNNERS = {

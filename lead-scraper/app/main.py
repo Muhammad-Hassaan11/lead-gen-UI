@@ -102,7 +102,7 @@ class SheetsCredentialsRequest(BaseModel):
 
 @app.get("/healthz")
 def healthz() -> dict[str, object]:
-    return {"ok": True, "version": "1.0.0"}
+    return {"ok": True, "version": "1.0.0", "ai": settings.ai_enabled}
 
 
 def _start_job(

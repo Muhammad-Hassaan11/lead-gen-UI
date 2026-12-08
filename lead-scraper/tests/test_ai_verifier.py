@@ -71,7 +71,8 @@ class _FakeClient:
     async def __aexit__(self, *args):
         return False
 
-    async def post(self, url, json=None):
+    async def post(self, url, json=None, headers=None):
+        self.last_headers = headers
         self.last_url = url
         self.last_body = json
         return self._response
@@ -166,7 +167,7 @@ def test_pipeline_writes_verdicts_onto_lead(monkeypatch):
 
     monkeypatch.setattr(settings, "gemini_api_key", "fake-key")
 
-    async def fake_verify(business_name, website, emails):
+    async def fake_verify(business_name, website, emails, **_kw):
         return {
             "emails": [
                 {"email": "hi@acme.co", "valid": True, "reason": "matches domain"},
@@ -205,3 +206,15 @@ def test_pipeline_skips_when_no_api_key(monkeypatch):
     assert lead.ai_checked is False
     assert lead.email_verdicts == []
     assert lead.name_matches is None
+
+
+def test_groq_is_used_when_its_key_is_set(monkeypatch):
+    monkeypatch.setattr(settings, "groq_api_key", "fake-groq")
+    content = json.dumps({"emails": [], "name_matches": True, "quality": "good", "issues": []})
+    fake = _FakeClient(_FakeResponse(200, {"choices": [{"message": {"content": content}}]}))
+    with patch.object(gemini_module.httpx, "AsyncClient", return_value=fake):
+        result = asyncio.run(verify_lead("Acme", "https://acme.co", []))
+    assert result["quality"] == "good"
+    assert "api.groq.com" in fake.last_url
+    assert fake.last_headers["Authorization"] == "Bearer fake-groq"
+    assert "fake-groq" not in fake.last_url

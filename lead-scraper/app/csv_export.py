@@ -18,6 +18,7 @@ COLUMNS = [
     "Reviews",
     "Source URL",
     "Status",
+    "Website Status",
     "Error",
 ]
 
@@ -40,6 +41,7 @@ def leads_to_csv(leads: list[Lead]) -> bytes:
             "" if l.review_count is None else l.review_count,
             l.source_url,
             l.status,
+            l.website_status,
             l.error or "",
         ])
     return b"\xef\xbb\xbf" + buf.getvalue().encode("utf-8")

@@ -76,6 +76,7 @@ function Toolbar({ count, total, counts = {}, query, setQuery, filter, setFilter
     { key: "all", label: "All", count: counts.all || 0 },
     { key: "completed", label: "Completed", count: counts.completed || 0 },
     { key: "failed", label: "Failed", count: counts.failed || 0 },
+    { key: "nosite", label: "No website", count: counts.nosite || 0 },
     { key: "email", label: "Has email", count: counts.email || 0 },
     { key: "ceo", label: "Has contact", count: counts.ceo || 0 },
   ];
@@ -250,7 +251,7 @@ function LeadDrawer({ lead, onClose, onCopy }) {
   if (!lead) return null;
   const websiteUrl = safeHttpUrl(lead.website || lead.domain);
   const fields = [
-    { ic: "globe", label: "Website", value: lead.domain || "Not found", link: websiteUrl, mono: true },
+    { ic: "globe", label: "Website", value: lead.domain || (lead.noWebsite ? "No website" : "Not found"), link: websiteUrl, mono: true },
     ...(lead.emails.length ? lead.emails : [""]).map(email => (
       { ic: "mail", label: "Email", value: email || "Not found", mono: true, copyable: !!email }
     )),
@@ -363,6 +364,15 @@ function LeadDrawer({ lead, onClose, onCopy }) {
                   </div>
                 </div>
               </div>
+              {lead.ai.quality && (
+                <div className="d-field">
+                  <div className="d-field-ic"><Icon name={lead.ai.quality === "good" ? "check" : "x"} size={16} /></div>
+                  <div className="d-field-main">
+                    <div className="dfl">Overall</div>
+                    <div className="dfv">{lead.ai.quality === "good" ? "Looks good" : `Needs review: ${lead.ai.issues.join("; ")}`}</div>
+                  </div>
+                </div>
+              )}
               {(lead.ai.verdicts || []).map((v, i) => (
                 <div className="d-field" key={i}>
                   <div className="d-field-ic"><Icon name={v.valid ? "check" : "x"} size={16} /></div>

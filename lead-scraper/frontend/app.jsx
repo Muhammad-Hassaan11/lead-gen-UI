@@ -21,6 +21,7 @@ function App() {
   const [openLead, setOpenLead] = useS(null);
   const [toasts, setToasts] = useS([]);
   const [sheetsStatus, setSheetsStatus] = useS(null);
+  const [aiOn, setAiOn] = useS(null);
   const [sheetsOpen, setSheetsOpen] = useS(false);
   const timers = useR([]);
   const pollTimer = useR(null);
@@ -33,6 +34,7 @@ function App() {
   useEffect(() => {
     loadRecentJobs();
     loadSheetsStatus();
+    requestJSON("/healthz").then(h => setAiOn(!!h.ai)).catch(() => {});
     // Job ids are hex strings — never coerce to Number.
     const activeJobId = localStorage.getItem(ACTIVE_JOB_KEY);
     if (activeJobId) pollJob(activeJobId, { quiet: true });
@@ -163,6 +165,15 @@ function App() {
     }
   }
 
+  function retryFailed() {
+    const urls = leads.filter(l => l.status === "failed").map(l => l.mapsUrl);
+    const mode = job?.kind === "email" ? "email" : job?.kind === "website_leads" ? "website" : "maps";
+    runSearch({
+      tab: "bulk", mode, urls, mapsUrls: urls, count: urls.length,
+      summary: `Retry ${urls.length} failed`, opts: { sheet: !!job?.sync_sheets },
+    });
+  }
+
   function clearPoll() {
     if (pollTimer.current) {
       clearTimeout(pollTimer.current);
@@ -220,6 +231,7 @@ function App() {
     let out = leads.filter(l => {
       if (filter === "completed" && !["scraped", "pushed", "done", "partial"].includes(l.status)) return false;
       if (filter === "failed" && l.status !== "failed") return false;
+      if (filter === "nosite" && !l.noWebsite) return false;
       if (filter === "email" && !l.email) return false;
       if (filter === "ceo" && !l.ceo) return false;
       if (query) {
@@ -248,6 +260,7 @@ function App() {
     all: leads.length,
     completed: leads.filter(l => ["scraped", "pushed", "done", "partial"].includes(l.status)).length,
     failed: leads.filter(l => l.status === "failed").length,
+    nosite: leads.filter(l => l.noWebsite).length,
     email: leads.filter(l => l.email).length,
     ceo: leads.filter(l => l.ceo).length,
   }), [leads]);
@@ -261,13 +274,13 @@ function App() {
 
   function exportCSV(rows) {
     const data = rows && rows.length ? rows : visible;
-    const header = ["Company", "Category", "Location", "Website", "Email", "Phone", "Decision-maker", "LinkedIn", "Facebook", "Instagram", "X", "Confidence", "Status", "Maps URL", "Error"];
+    const header = ["Company", "Category", "Location", "Website", "Email", "Phone", "Decision-maker", "LinkedIn", "Facebook", "Instagram", "X", "Confidence", "Status", "Maps URL", "Error", "AI Check", "AI Issues", "Website Status"];
     const lines = [header.join(",")];
     data.forEach(l => {
       const row = [
         l.name, l.cat, l.city, l.domain, l.emails.join("; "), l.phone, l.ceo,
         l.socials.linkedin || "", l.socials.facebook || "", l.socials.instagram || "", l.socials.x || "",
-        l.conf, l.status, l.mapsUrl, l.error,
+        l.conf, l.status, l.mapsUrl, l.error, l.ai.quality, l.ai.issues.join("; "), l.websiteStatus,
       ].map(v => `"${(v ?? "").toString().replace(/"/g, '""')}"`);
       lines.push(row.join(","));
     });
@@ -304,13 +317,18 @@ function App() {
         <div className="workspace">
           {view === "search" && (
             <>
-              <SearchPanel onRun={runSearch} running={running} sheetsStatus={sheetsStatus}
+              <SearchPanel aiOn={aiOn} onRun={runSearch} running={running} sheetsStatus={sheetsStatus}
                 onOpenSheets={() => setSheetsOpen(true)} />
               {showProgress && <ProgressStrip job={job} />}
               <div className="results">
                 <Toolbar count={visible.length} total={leads.length} counts={counts} query={query} setQuery={setQuery}
                   filter={filter} setFilter={setFilter} onExport={() => exportCSV()}
                   onPushSheets={job?.id ? pushJobToSheets : null} sheetsReady={!!sheetsStatus?.configured} />
+                {!running && job?.id && counts.failed > 0 && (
+                  <button className="btn btn-ghost btn-sm" style={{ alignSelf: "flex-start", margin: "10px 0" }} onClick={retryFailed}>
+                    <Icon name="refresh" size={14} /> Retry {counts.failed} failed
+                  </button>
+                )}
                 <LeadsTable leads={visible} selected={selected} toggle={toggle} toggleAll={toggleAll}
                   sort={sort} setSort={setSort} onOpen={setOpenLead} onCopy={copy} freshIds={freshIds} />
               </div>
@@ -426,6 +444,8 @@ function toUiLead(lead) {
     firstValid: firstVerdict ? !!firstVerdict.valid : null,
     firstReason: firstVerdict ? (firstVerdict.reason || "") : "",
     validCount,
+    quality: lead.ai_quality || "",
+    issues: lead.ai_issues || [],
   };
 
   return {
@@ -442,6 +462,8 @@ function toUiLead(lead) {
     email: firstEmail,
     emails,
     phone: lead.phone || "",
+    noWebsite: ["none", "social_only"].includes(lead.website_status),
+    websiteStatus: lead.website_status || "unknown",
     ceo: lead.ceo_name || "",
     ceoTitle: lead.ceo_name ? "Decision-maker" : "",
     conf: confidenceForLead(lead, ai),
@@ -471,7 +493,7 @@ function confidenceForLead(lead, ai) {
   // AI-aware bump-down: any flagged email or name mismatch caps confidence.
   if (ai && ai.checked) {
     const flagged = (ai.verdicts || []).some(v => v && v.valid === false);
-    if (ai.nameMatches === false || flagged) return "low";
+    if (ai.nameMatches === false || flagged || ai.quality === "review") return "low";
     if (ai.nameMatches === true && ai.validCount > 0) return "high";
   }
   if (lead.ceo_name && (lead.emails || []).length) return "high";
