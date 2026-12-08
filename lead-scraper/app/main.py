@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.csv_export import leads_to_csv
 from app.jobs import Job, JobKind, store
-from app.pipeline import dispatch
+from app.pipeline import dispatch, stop_job
 from app.scrapers.browser import manager as browser_manager
 from app.sinks import user_sheets
 from app.utils.log import configure_logging, logger
@@ -259,6 +259,15 @@ async def get_job(job_id: str) -> Job:
     job = store.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="job_not_found")
+    return job
+
+
+@app.post("/api/jobs/{job_id}/stop", response_model=Job)
+async def stop_job_route(job_id: str) -> Job:
+    job = store.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="job_not_found")
+    await stop_job(job)
     return job
 
 

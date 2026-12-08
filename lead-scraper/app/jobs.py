@@ -16,7 +16,7 @@ from app.config import settings
 from app.utils.url import domain_of
 
 JobKind = Literal["maps", "website", "email", "facebook", "all", "website_leads"]
-JobStatus = Literal["pending", "running", "done", "failed"]
+JobStatus = Literal["pending", "running", "done", "failed", "stopped"]
 LeadStatus = Literal["pending", "running", "done", "failed", "partial"]
 
 

@@ -165,6 +165,17 @@ function App() {
     }
   }
 
+  async function stopJob() {
+    if (!job?.id) return;
+    try {
+      const stopped = await requestJSON(`/api/jobs/${job.id}/stop`, { method: "POST" });
+      await pollJob(stopped.id, { quiet: true });
+      toast(`Stopped - ${stopped.done} of ${stopped.total} leads kept`);
+    } catch (err) {
+      toast(err.message || "Could not stop the job");
+    }
+  }
+
   function retryFailed() {
     const urls = leads.filter(l => l.status === "failed").map(l => l.mapsUrl);
     const mode = job?.kind === "email" ? "email" : job?.kind === "website_leads" ? "website" : "maps";
@@ -319,7 +330,7 @@ function App() {
             <>
               <SearchPanel aiOn={aiOn} onRun={runSearch} running={running} sheetsStatus={sheetsStatus}
                 onOpenSheets={() => setSheetsOpen(true)} />
-              {showProgress && <ProgressStrip job={job} />}
+              {showProgress && <ProgressStrip job={job} onStop={stopJob} />}
               <div className="results">
                 <Toolbar count={visible.length} total={leads.length} counts={counts} query={query} setQuery={setQuery}
                   filter={filter} setFilter={setFilter} onExport={() => exportCSV()}

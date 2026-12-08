@@ -304,7 +304,8 @@ function SearchPanel({ aiOn, onRun, running, sheetsStatus, onOpenSheets }) {
 }
 
 /* ---------- Progress Strip ---------- */
-function ProgressStrip({ job }) {
+function ProgressStrip({ job, onStop }) {
+  const [stopping, setStopping] = useState(false);
   if (!job) return null;
   const { activeStep, summary, foundSoFar, total, failed } = job;
   const countLabel = failed ? `${foundSoFar} / ${total} done - ${failed} failed` : `${foundSoFar} / ${total} done`;
@@ -315,6 +316,12 @@ function ProgressStrip({ job }) {
         <b>Scraping</b>
         <span className="step-now">{PIPELINE_STEPS[activeStep]?.verb} - "{summary}"</span>
         <span className="progress-count">{countLabel}</span>
+        {job.id && (
+          <button className="btn btn-ghost btn-sm" style={{ marginLeft: 12 }} disabled={stopping}
+            onClick={async () => { setStopping(true); await onStop(); setStopping(false); }}>
+            <Icon name="x" size={14} /> {stopping ? "Stopping..." : "Stop"}
+          </button>
+        )}
       </div>
       <div className="steps">
         {PIPELINE_STEPS.map((s, i) => (

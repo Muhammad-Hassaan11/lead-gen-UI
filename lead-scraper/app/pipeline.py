@@ -66,6 +66,8 @@ async def _ai_check(lead: MemoryLead) -> None:
 
 
 def _bump_done(job: MemoryJob) -> None:
+    if job.status == "stopped":  # a cancelled lead is still cleaning up
+        return
     # elapsed_ms is set last: a lead can be "done" while its AI check still runs.
     finished = [l for l in job.leads if l.elapsed_ms is not None]
     job.done = sum(1 for l in finished if l.status in ("done", "partial"))
@@ -445,14 +447,46 @@ RUNNERS = {
 }
 
 
+_tasks: dict[str, asyncio.Task] = {}
+
+
 async def dispatch(job: MemoryJob) -> None:
+    if job.status == "stopped":
+        return
+    task = _tasks[job.id] = asyncio.create_task(RUNNERS[job.kind](job))
     try:
-        await RUNNERS[job.kind](job)
+        await asyncio.wait([task])
+        if not task.cancelled():
+            task.result()
+    except asyncio.CancelledError:  # server shutdown
+        task.cancel()
+        raise
     except Exception as e:
         job.status = "failed"
         job.error = str(e)[:240]
         job.finished_at = time.time()
         logger.exception("job_failed", job_id=job.id, error=str(e))
+    finally:
+        _tasks.pop(job.id, None)
+
+
+async def stop_job(job: MemoryJob) -> None:
+    """Cancel a job. Finished leads stay; the rest become failed, so they can be retried."""
+    if job.status not in ("pending", "running"):
+        return
+    task = _tasks.get(job.id)
+    if task is not None:
+        task.cancel()
+        await asyncio.wait([task], timeout=10)  # lets scrapers close their pages
+    for lead in job.leads:
+        if lead.status in ("pending", "running"):
+            lead.status = "failed"
+            lead.error = "stopped before it finished"
+        lead.elapsed_ms = lead.elapsed_ms or 0
+    _bump_done(job)
+    job.status = "stopped"
+    job.finished_at = time.time()
+    logger.info("job_stopped", job_id=job.id, done=job.done, failed=job.failed)
 
 
 async def process_lead(lead_id: int, session: AsyncSession) -> None:
