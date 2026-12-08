@@ -21,9 +21,19 @@ def is_maps_url(url: str) -> bool:
         return False
     if not MAPS_HOST_RE.search(parsed.netloc):
         return False
-    if "google" in parsed.netloc.lower() and "/maps" not in parsed.path:
+    host = parsed.netloc.lower()
+    if "google" in host and not host.startswith("maps.") and "/maps" not in parsed.path:
         return False
     return True
+
+
+def is_facebook_url(url: str) -> bool:
+    """Return True for facebook.com / fb.com URLs, including m. and www. hosts."""
+    try:
+        host = (urlsplit(url.strip()).hostname or "").lower()
+    except ValueError:
+        return False
+    return any(host == d or host.endswith("." + d) for d in ("facebook.com", "fb.com"))
 
 
 def is_website_url(url: str) -> bool:

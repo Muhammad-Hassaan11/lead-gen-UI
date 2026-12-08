@@ -98,7 +98,7 @@ function Header({ view, theme, toggleTheme }) {
 
 /* ---------- Search Panel ---------- */
 function SearchPanel({ onRun, running, sheetsStatus, onOpenSheets }) {
-  const [mode, setMode] = useState("maps");      // "maps" | "website"
+  const [mode, setMode] = useState("maps");      // "maps" | "website" | "email"
   const [tab, setTab] = useState("single");
   const [single, setSingle] = useState("");
   const [bulkList, setBulkList] = useState("");
@@ -115,21 +115,32 @@ function SearchPanel({ onRun, running, sheetsStatus, onOpenSheets }) {
   const bulkUrls = bulkList.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
 
   const isWebsite = mode === "website";
-  const noun = isWebsite ? "Website URL" : "Maps URL";
-  const nounPlural = isWebsite ? "Website URLs" : "Maps URLs";
-  const placeholder = isWebsite
+  const isEmail = mode === "email";
+  const noun = isEmail ? "Website, Maps or Facebook URL" : isWebsite ? "Website URL" : "Maps URL";
+  const nounPlural = isEmail ? "Website, Maps or Facebook URLs" : isWebsite ? "Website URLs" : "Maps URLs";
+  const placeholder = isEmail
+    ? "Website, Google Maps or Facebook page URL"
+    : isWebsite
     ? "https://example.com"
     : "https://www.google.com/maps/place/...";
-  const bulkPlaceholder = isWebsite
+  const bulkPlaceholder = isEmail
+    ? "Paste one URL per line\nhttps://example.com\nhttps://maps.app.goo.gl/...\nhttps://www.facebook.com/acme"
+    : isWebsite
     ? "Paste one business website per line\nhttps://example.com\nhttps://acme.co"
     : "Paste one Google Maps URL per line\nhttps://www.google.com/maps/place/...\nhttps://maps.app.goo.gl/...";
-  const acceptedChips = isWebsite
+  const acceptedChips = isEmail
+    ? ["example.com", "google.com/maps", "maps.app.goo.gl", "facebook.com/page"]
+    : isWebsite
     ? ["https://", "example.com", "company.io"]
     : ["google.com/maps", "maps.app.goo.gl", "goo.gl/maps"];
-  const csvHint = isWebsite
+  const csvHint = isEmail
+    ? "Header row required with a website_url, maps_url or facebook_url column - up to 200 URLs"
+    : isWebsite
     ? "Header row required with a website_url column - up to 200 URLs"
     : "Header row required with a maps_url column - up to 200 URLs";
-  const subtitle = isWebsite
+  const subtitle = isEmail
+    ? "Find public emails from websites, Maps and Facebook"
+    : isWebsite
     ? "Pull contacts directly from a business website"
     : "Pull contacts from Maps URLs";
 
@@ -173,6 +184,7 @@ function SearchPanel({ onRun, running, sheetsStatus, onOpenSheets }) {
   const sourceTabs = [
     { key: "maps", icon: "globe", label: "Google Maps" },
     { key: "website", icon: "external", label: "Website URL" },
+    { key: "email", icon: "mail", label: "Email Finder" },
   ];
 
   return (
@@ -254,7 +266,7 @@ function SearchPanel({ onRun, running, sheetsStatus, onOpenSheets }) {
         )}
 
         <div className="opts">
-          {[
+          {!isEmail && [
             { k: "ceo", label: "Find decision-maker", ic: "user" },
             { k: "social", label: "Capture social profiles", ic: "users" },
           ].map(o => (
@@ -275,10 +287,10 @@ function SearchPanel({ onRun, running, sheetsStatus, onOpenSheets }) {
       <div className="panel-foot">
         <div className="foot-hint">
           <Icon name="bolt" size={14} style={{ color: "var(--warning)" }} />
-          {tab === "single" ? `1 ${noun}` : tab === "bulk" ? `${bulkUrls.length || 0} ${nounPlural}` : `CSV ${isWebsite ? "website" : "Maps"} import`}
+          {tab === "single" ? `1 ${noun}` : tab === "bulk" ? `${bulkUrls.length || 0} ${nounPlural}` : `CSV ${isEmail ? "email" : isWebsite ? "website" : "Maps"} import`}
         </div>
         <button className="btn btn-primary" onClick={run} disabled={running || !canRun}>
-          {running ? "Running..." : <><Icon name="play" size={15} fill /> Run Search</>}
+          {running ? "Running..." : <><Icon name="play" size={15} fill /> {isEmail ? "Find Emails" : "Run Search"}</>}
         </button>
       </div>
     </div>
@@ -356,6 +368,9 @@ function historyTitle(job) {
   const mode = job.mode || job.kind;
   if (mode === "single") return job.leads?.[0]?.maps_url || job.leads?.[0]?.source_url || `Job ${job.id}`;
   if (mode === "csv") return `CSV import (${job.total} URLs)`;
+  if (mode === "email") {
+    return job.total === 1 ? (job.leads?.[0]?.source_url || `Job ${job.id}`) : `Email Finder (${job.total} URLs)`;
+  }
   if (mode === "website_leads") {
     if (job.total === 1) return job.leads?.[0]?.source_url || `Job ${job.id}`;
     return `Bulk Website URLs (${job.total})`;

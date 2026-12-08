@@ -20,10 +20,11 @@ from app.models import Lead as DbLead
 from app.scrapers import find_facebook, find_website, scrape_maps
 from app.scrapers.browser import new_page
 from app.scrapers.email import scrape_contacts
+from app.scrapers.facebook import scrape_facebook_page
 from app.scrapers.website import crawl_website
 from app.sinks import sheets, user_sheets
 from app.utils.log import logger
-from app.utils.url import ensure_scheme
+from app.utils.url import ensure_scheme, is_facebook_url, is_maps_url
 
 
 async def _ai_check(lead: MemoryLead) -> None:
@@ -139,13 +140,16 @@ async def run_website_job(job: MemoryJob) -> None:
         await _maps_delay(i, len(job.leads))
 
 
-async def _site_concurrent(job: MemoryJob, work) -> None:
+async def _site_concurrent(job: MemoryJob, work, prepare=None) -> None:
+    """Run work(lead) with bounded concurrency; prepare(lead) runs outside the bound."""
     sem = asyncio.Semaphore(settings.website_concurrency)
 
     async def _runner(lead: MemoryLead) -> None:
         started = time.time()
         lead.status = "running"
         try:
+            if prepare is not None:
+                await prepare(lead)
             async with sem:
                 await work(lead)
         except Exception as e:
@@ -161,20 +165,75 @@ async def _site_concurrent(job: MemoryJob, work) -> None:
 
 
 async def run_email_job(job: MemoryJob) -> None:
-    """Email tab also fills lead.phone from the same page."""
-    async def work(lead: MemoryLead) -> None:
-        emails, phones = await scrape_contacts(lead.source_url)
-        lead.emails = emails
-        if phones:
+    """Email Finder: website, Google Maps and Facebook URLs -> public emails.
+
+    Maps URLs are resolved to the business website first, one at a time with the
+    usual polite delay. If the website shows no email, its Facebook page is tried.
+    """
+    maps_lock = asyncio.Lock()
+    maps_started = False
+    notes: dict[str, str | None] = {}
+
+    async def resolve_maps(lead: MemoryLead) -> None:
+        nonlocal maps_started
+        url = ensure_scheme(lead.source_url)
+        if not is_maps_url(url):
+            return
+        async with maps_lock:
+            if maps_started:
+                await _maps_delay(0, 2)
+            maps_started = True
+            result = await scrape_maps(url)
+        lead.business_name = result.business_name
+        lead.address = result.address
+        lead.phone = result.phone
+        lead.website = result.website
+        lead.category = result.category
+        lead.rating = result.rating
+        lead.review_count = result.review_count
+        notes[lead.id] = result.note
+
+    async def from_facebook(lead: MemoryLead, url: str) -> str | None:
+        """Fill the lead's gaps from its Facebook page; return the linked website."""
+        lead.facebook = url
+        page = await scrape_facebook_page(url)
+        lead.emails = page.emails
+        lead.business_name = lead.business_name or page.name
+        if page.phones and not lead.phone:
+            lead.phone = page.phones[0]
+        return page.website
+
+    async def from_website(lead: MemoryLead, url: str) -> None:
+        lead.website = url
+        lead.emails, phones = await scrape_contacts(url)
+        if phones and not lead.phone:
             lead.phone = phones[0]
-        if not lead.website:
-            lead.website = ensure_scheme(lead.source_url)
-        has_any = bool(emails or phones)
-        lead.status = "done" if has_any else "partial"
-        if not has_any:
-            lead.error = "site loaded but no public emails or phones found"
+
+    async def work(lead: MemoryLead) -> None:
+        source = ensure_scheme(lead.source_url)
+        url = lead.website if is_maps_url(source) else source
+        if not url:
+            lead.status = "partial"
+            lead.error = notes.get(lead.id) or "no website link found on this Maps listing"
+            return
+
+        if is_facebook_url(url):
+            lead.website = await from_facebook(lead, url)
+            if lead.website and not lead.emails:
+                await from_website(lead, lead.website)
+        else:
+            await from_website(lead, url)
+            if not lead.emails:
+                facebook = await find_facebook(url)
+                if facebook:
+                    await from_facebook(lead, facebook)
+
+        lead.status = "done" if lead.emails else "partial"
+        if not lead.emails:
+            lead.error = "no public email found (none published, or the site blocks bots)"
         await _ai_check(lead)
-    await _site_concurrent(job, work)
+
+    await _site_concurrent(job, work, prepare=resolve_maps)
 
 
 async def run_facebook_job(job: MemoryJob) -> None:

@@ -201,6 +201,10 @@ function LeadsTable({ leads, selected, toggle, toggleAll, sort, setSort, onOpen,
                       ? (
                         <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                           <a className="cell-link mono" onClick={e => { e.stopPropagation(); onCopy(l.email, "Email"); }} style={{ cursor: "copy" }}>{l.email}</a>
+                          {l.emails.length > 1 && (
+                            <button className="chip" title={l.emails.join("\n")}
+                              onClick={e => { e.stopPropagation(); onCopy(l.emails.join("\n"), `${l.emails.length} emails`); }}>+{l.emails.length - 1}</button>
+                          )}
                           {l.ai && l.ai.checked && (
                             <AiBadge
                               verdict={l.ai.firstValid}
@@ -247,7 +251,9 @@ function LeadDrawer({ lead, onClose, onCopy }) {
   const websiteUrl = safeHttpUrl(lead.website || lead.domain);
   const fields = [
     { ic: "globe", label: "Website", value: lead.domain || "Not found", link: websiteUrl, mono: true },
-    { ic: "mail", label: "Email", value: lead.email || "Not found", mono: true, copyable: !!lead.email },
+    ...(lead.emails.length ? lead.emails : [""]).map(email => (
+      { ic: "mail", label: "Email", value: email || "Not found", mono: true, copyable: !!email }
+    )),
     { ic: "phone", label: "Phone", value: lead.phone || "Not found", mono: true, copyable: !!lead.phone },
     { ic: "pin", label: "Location", value: lead.city },
     { ic: "building", label: "Category", value: lead.cat },

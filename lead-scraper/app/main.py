@@ -131,6 +131,35 @@ async def scrape_email_route(req: ScrapeRequest, bg: BackgroundTasks) -> JobAcce
     return _start_job("email", req.urls, bg, req.sync_to_sheets)
 
 
+@app.post("/api/scrape/email-csv", response_model=JobAccepted)
+async def scrape_email_csv_route(
+    bg: BackgroundTasks,
+    file: UploadFile = File(...),
+    sync_to_sheets: bool = Form(False),
+) -> JobAccepted:
+    """CSV of website, Maps and/or Facebook URLs; the first filled column per row wins."""
+    try:
+        text = (await file.read()).decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=400, detail="CSV must be UTF-8 encoded.") from exc
+
+    reader = csv.DictReader(io.StringIO(text))
+    wanted = ("website_url", "website", "url", "maps_url", "facebook_url", "facebook")
+    by_name = {(n or "").strip().lower().replace(" ", "_"): n for n in reader.fieldnames or []}
+    fields = [by_name[w] for w in wanted if w in by_name]
+    if not fields:
+        raise HTTPException(
+            status_code=400, detail="CSV must include a website_url, maps_url or facebook_url column."
+        )
+
+    urls = clean_urls([
+        next((v for f in fields if (v := (row.get(f) or "").strip())), "") for row in reader
+    ])
+    if len(urls) > 200:
+        raise HTTPException(status_code=400, detail="CSV is limited to 200 URLs.")
+    return _start_job("email", urls, bg, sync_to_sheets)
+
+
 @app.post("/api/scrape/facebook", response_model=JobAccepted)
 async def scrape_facebook_route(req: ScrapeRequest, bg: BackgroundTasks) -> JobAccepted:
     return _start_job("facebook", req.urls, bg, req.sync_to_sheets)

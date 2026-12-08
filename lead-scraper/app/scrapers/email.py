@@ -8,16 +8,24 @@ from __future__ import annotations
 import asyncio
 import re
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 import phonenumbers
 
 from app.config import settings
 from app.scrapers.browser import goto_with_retries, human_scroll, new_page
 from app.utils.log import logger
-from app.utils.url import ensure_scheme
+from app.utils.url import domain_of, ensure_scheme
 
 EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
+# Bracketed forms only: "sales [at] acme [dot] co". Bare "at"/"dot" matches prose.
+OBFUSCATED_RE = re.compile(
+    r"(?<![\w.%+\-])([\w.%+\-]{1,64})\s{0,5}[\[({]\s*(?:at|@)\s*[\])}]\s*"
+    r"([\w\-]+(?:(?:\s*[\[({]\s*(?:dot|\.)\s*[\])}]\s*|\.)[\w\-]+)+)",
+    re.I,
+)
+OBFUSCATED_DOT_RE = re.compile(r"\s*[\[({]\s*(?:dot|\.)\s*[\])}]\s*", re.I)
+CF_EMAIL_RE = re.compile(r"(?:data-cfemail=[\"']|/cdn-cgi/l/email-protection#)([0-9a-f]+)", re.I)
 PHONE_TEXT_RE = re.compile(r"(?:\+?\d[\d\s().\-]{7,}\d)")
 
 BAD_LOCAL = {"noreply", "no-reply", "donotreply", "mailer-daemon", "postmaster"}
@@ -34,6 +42,7 @@ BAD_TLDS = {
 
 FOLLOW_KEYWORDS = re.compile(r"contact|about|reach|support|connect|info|team|staff", re.I)
 MAX_FOLLOW = 4
+FALLBACK_PATHS = ("/contact", "/contact-us")
 LOAD_TIMEOUT_MS = 30_000
 
 
@@ -42,8 +51,10 @@ LOAD_TIMEOUT_MS = 30_000
 def clean_email(raw: str) -> str | None:
     if not raw:
         return None
-    email = raw.strip().lower().strip(".")
-    email = email.split("?")[0]
+    match = EMAIL_RE.search(unquote(raw).split("?")[0])
+    if not match:
+        return None
+    email = match.group(0).lower().strip(".")
     if email.count("@") != 1:
         return None
     local, domain = email.split("@")
@@ -54,7 +65,7 @@ def clean_email(raw: str) -> str | None:
     tld = domain.rsplit(".", 1)[-1]
     if tld in BAD_TLDS:
         return None
-    if any(j in domain for j in JUNK_DOMAINS):
+    if any(domain == j or domain.endswith("." + j) for j in JUNK_DOMAINS):
         return None
     if re.fullmatch(r"[0-9a-f]{24,}", local):
         return None
@@ -91,6 +102,22 @@ def clean_phone(raw: str, region: str | None = None) -> str | None:
     return phonenumbers.format_number(num, phonenumbers.PhoneNumberFormat.INTERNATIONAL)
 
 
+def decode_cf_email(encoded: str) -> str | None:
+    """Decode Cloudflare's email protection (first byte is the XOR key)."""
+    try:
+        data = bytes.fromhex(encoded)
+        return bytes(b ^ data[0] for b in data[1:]).decode("utf-8")
+    except (ValueError, IndexError):
+        return None
+
+
+def deobfuscate_emails(text: str) -> list[str]:
+    return [
+        f"{local}@{OBFUSCATED_DOT_RE.sub('.', domain)}"
+        for local, domain in OBFUSCATED_RE.findall(text)
+    ]
+
+
 # ---- page-level harvesting -------------------------------------------------
 
 async def _collect_emails(page: Any) -> set[str]:
@@ -112,7 +139,7 @@ async def _collect_emails(page: Any) -> set[str]:
         body = await page.inner_text("body")
     except Exception:
         body = ""
-    for m in EMAIL_RE.findall(body or ""):
+    for m in EMAIL_RE.findall(body or "") + deobfuscate_emails(body or ""):
         e = clean_email(m)
         if e:
             found.add(e)
@@ -120,7 +147,8 @@ async def _collect_emails(page: Any) -> set[str]:
         html = await page.content()
     except Exception:
         html = ""
-    for m in EMAIL_RE.findall(html or ""):
+    decoded = [decode_cf_email(h) or "" for h in CF_EMAIL_RE.findall(html or "")]
+    for m in EMAIL_RE.findall(html or "") + decoded:
         e = clean_email(m)
         if e:
             found.add(e)
@@ -130,7 +158,8 @@ async def _collect_emails(page: Any) -> set[str]:
 async def _collect_phones(page: Any, region: str | None = None) -> list[str]:
     """Return a deduped list of phones in E.164 international format.
 
-    Source priority: tel: hrefs > visible text > raw HTML.
+    Source priority: tel: hrefs > visible text > structured data. Raw HTML is
+    not scanned: numeric ids in scripts pass as valid phone numbers.
     """
     seen: set[str] = set()
     ordered: list[str] = []
@@ -160,40 +189,51 @@ async def _collect_phones(page: Any, region: str | None = None) -> list[str]:
     for m in PHONE_TEXT_RE.findall(body or ""):
         _add(m)
 
-    # 3. raw HTML (footer / structured data)
+    # 3. structured data (JSON-LD)
     try:
         html = await page.content()
     except Exception:
         html = ""
-    for m in PHONE_TEXT_RE.findall(html or ""):
+    for m in re.findall(r'"telephone"\s*:\s*"([^"]+)"', html or ""):
         _add(m)
 
     return ordered
 
 
 async def _follow_candidates(page: Any, base_url: str) -> list[str]:
+    """Same-site contact-ish links, contact pages first, then common guesses."""
     try:
         hrefs = await page.eval_on_selector_all(
             "a[href]", "els => els.map(e => e.getAttribute('href'))"
         )
     except Exception:
-        return []
-    from urllib.parse import urljoin
+        hrefs = []
     seen: set[str] = set()
     out: list[str] = []
     for h in hrefs or []:
         if not h:
             continue
-        if not FOLLOW_KEYWORDS.search(h):
+        try:
+            full = urljoin(base_url, h)
+            parts = urlsplit(full)
+            if not parts.fragment.startswith(("/", "!")):  # keep SPA routes only
+                full = full.split("#")[0]
+            path = f"{parts.path}?{parts.query}#{parts.fragment}"
+        except ValueError:  # malformed href
             continue
-        full = urljoin(base_url, h)
         if full in seen or not full.startswith("http"):
+            continue
+        if not FOLLOW_KEYWORDS.search(path) or domain_of(full) != domain_of(base_url):
             continue
         seen.add(full)
         out.append(full)
-        if len(out) >= MAX_FOLLOW:
-            break
-    return out
+    out.sort(key=lambda u: "contact" not in urlsplit(u).path.lower())
+    known = {u.rstrip("/") for u in out}
+    for path in FALLBACK_PATHS:
+        guess = urljoin(base_url, path)
+        if guess not in known:
+            out.append(guess)
+    return out[:MAX_FOLLOW]
 
 
 # ---- public ----------------------------------------------------------------
@@ -222,8 +262,9 @@ async def scrape_contacts(url: str) -> tuple[list[str], list[str]]:
         emails |= await _collect_emails(page)
         phones = await _collect_phones(page, phone_region)
 
-        if not (emails or phones):
-            for c in await _follow_candidates(page, url):
+        if not emails:
+            # page.url, not url: the site may have redirected to another host
+            for c in await _follow_candidates(page, page.url):
                 try:
                     if not await goto_with_retries(page, c, timeout_ms=LOAD_TIMEOUT_MS, retries=1):
                         continue
@@ -233,7 +274,7 @@ async def scrape_contacts(url: str) -> tuple[list[str], list[str]]:
                     for p in new_phones:
                         if p not in phones:
                             phones.append(p)
-                    if emails or phones:
+                    if emails:
                         break
                 except Exception:
                     continue

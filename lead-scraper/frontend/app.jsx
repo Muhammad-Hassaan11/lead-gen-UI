@@ -88,7 +88,13 @@ function App() {
       let response;
       const isWebsiteMode = payload.mode === "website";
       const syncSheets = !!(payload.opts?.sheet && sheetsStatus?.configured);
-      if (payload.tab === "single") {
+      if (payload.mode === "email" && payload.tab !== "csv") {
+        response = await requestJSON("/api/scrape/email", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ urls: payload.urls || [payload.url], sync_to_sheets: syncSheets }),
+        });
+      } else if (payload.tab === "single") {
         const endpoint = isWebsiteMode ? "/api/scrape/website-single" : "/api/scrape/single";
         const body = isWebsiteMode
           ? { website_url: payload.url || payload.mapsUrl, sync_to_sheets: syncSheets }
@@ -109,7 +115,8 @@ function App() {
           body: JSON.stringify(body),
         });
       } else {
-        const endpoint = isWebsiteMode ? "/api/scrape/website-csv" : "/api/scrape/csv";
+        const endpoint = payload.mode === "email" ? "/api/scrape/email-csv"
+          : isWebsiteMode ? "/api/scrape/website-csv" : "/api/scrape/csv";
         const body = new FormData();
         body.append("file", payload.file);
         body.append("sync_to_sheets", syncSheets ? "true" : "false");
@@ -258,7 +265,7 @@ function App() {
     const lines = [header.join(",")];
     data.forEach(l => {
       const row = [
-        l.name, l.cat, l.city, l.domain, l.email, l.phone, l.ceo,
+        l.name, l.cat, l.city, l.domain, l.emails.join("; "), l.phone, l.ceo,
         l.socials.linkedin || "", l.socials.facebook || "", l.socials.instagram || "", l.socials.x || "",
         l.conf, l.status, l.mapsUrl, l.error,
       ].map(v => `"${(v ?? "").toString().replace(/"/g, '""')}"`);
@@ -328,7 +335,7 @@ function App() {
             </button>
             <b>{selected.size} selected</b>
             <div style={{ width: 1, height: 18, background: "oklch(1 0 0 / 0.25)" }}></div>
-            <button className="sb-btn" onClick={() => { copy(selectedLeads.map(l => l.email).filter(Boolean).join("\n"), `${selectedLeads.length} emails`); }}>
+            <button className="sb-btn" onClick={() => { const all = [...new Set(selectedLeads.flatMap(l => l.emails))]; copy(all.join("\n"), `${all.length} email${all.length === 1 ? "" : "s"}`); }}>
               <Icon name="copy" size={14} /> Copy emails
             </button>
             <button className="sb-btn" onClick={() => exportCSV(selectedLeads)}>
@@ -425,8 +432,8 @@ function toUiLead(lead) {
     id: lead.id,
     raw: lead,
     mapsUrl: sourceUrl,
-    name: lead.business_name || (status === "failed" ? "Failed lead" : "Pending lead"),
-    cat: lead.category || (lead.business_name ? "Google Maps lead" : "Maps URL"),
+    name: lead.business_name || (["done", "partial"].includes(status) && hostname) || (status === "failed" ? "Failed lead" : "Pending lead"),
+    cat: lead.category || (/facebook\.com|fb\.com/i.test(sourceUrl) ? "Facebook page" : !/google\.|goo\.gl/i.test(sourceUrl) ? "Website" : lead.business_name ? "Google Maps lead" : "Maps URL"),
     city: lead.address || "Location pending",
     rating: typeof lead.rating === "number" ? lead.rating : null,
     reviews: typeof lead.review_count === "number" ? lead.review_count : null,
@@ -491,6 +498,9 @@ function summarizeJob(job) {
   const isWebsite = mode === "website_leads";
   if (mode === "single") return firstUrl || `Job ${job.id}`;
   if (mode === "csv") return `CSV import (${job.total} URLs)`;
+  if (mode === "email") {
+    return job.total === 1 ? firstUrl : `Email Finder (${job.total} URLs)`;
+  }
   if (isWebsite) {
     if (job.total === 1) return firstUrl || `Job ${job.id}`;
     return `Bulk Website URLs (${job.total})`;
