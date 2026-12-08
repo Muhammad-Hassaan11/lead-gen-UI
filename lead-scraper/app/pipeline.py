@@ -66,8 +66,10 @@ async def _ai_check(lead: MemoryLead) -> None:
 
 
 def _bump_done(job: MemoryJob) -> None:
-    job.done = sum(1 for l in job.leads if l.status in ("done", "partial"))
-    job.failed = sum(1 for l in job.leads if l.status == "failed")
+    # elapsed_ms is set last: a lead can be "done" while its AI check still runs.
+    finished = [l for l in job.leads if l.elapsed_ms is not None]
+    job.done = sum(1 for l in finished if l.status in ("done", "partial"))
+    job.failed = sum(1 for l in finished if l.status == "failed")
     if job.done + job.failed >= job.total:
         job.status = "done"
         job.finished_at = time.time()

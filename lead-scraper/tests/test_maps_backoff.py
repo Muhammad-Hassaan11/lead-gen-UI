@@ -111,3 +111,28 @@ def test_ai_verdict_lands_on_lead(world, monkeypatch):
     asyncio.run(pipeline._ai_check(lead))
     assert seen["phone"] == "+1 555"
     assert lead.ai_quality == "review" and lead.ai_issues == ["bad phone"]
+
+
+@pytest.mark.parametrize("kind", ["email", "website_leads"])
+def test_job_is_not_done_while_ai_is_still_checking(monkeypatch, kind):
+    job = Job(kind=kind, total=2, leads=[Lead(source_url="https://slow.co"), Lead(source_url="https://fast.co")])
+    seen = []
+
+    async def contacts(url):
+        return ["a@b.co"], []
+
+    async def nothing(url):
+        return None
+
+    async def slow_ai(lead):
+        if "slow" in lead.source_url:
+            await asyncio.sleep(0.1)  # rate-limited; fast.co finishes meanwhile
+            seen.append(job.status)
+
+    monkeypatch.setattr(pipeline, "scrape_contacts", contacts)
+    monkeypatch.setattr(pipeline, "find_facebook", nothing)
+    monkeypatch.setattr(pipeline, "_fetch_business_name", nothing)
+    monkeypatch.setattr(pipeline, "_ai_check", slow_ai)
+    asyncio.run(pipeline.dispatch(job))
+    assert seen == ["running"]
+    assert job.status == "done" and job.done == 2
